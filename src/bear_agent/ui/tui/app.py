@@ -115,12 +115,12 @@ class BearTUI(App[None]):
     # green = idle/success, yellow = running/warning, red = error, cyan = model.
     BEAR_THEME = Theme(
         name="bear-dark",
-        primary="#f0a24b",     # amber — brand accent
-        secondary="#7aa2f7",   # blue — secondary accent
-        warning="#e0af68",     # muted gold — warning / running
-        error="#f7768e",       # red — errors
-        success="#9ece6a",     # green — success / idle
-        accent="#e0af68",      # gold — highlights
+        primary="#f0a24b",  # amber — brand accent
+        secondary="#7aa2f7",  # blue — secondary accent
+        warning="#e0af68",  # muted gold — warning / running
+        error="#f7768e",  # red — errors
+        success="#9ece6a",  # green — success / idle
+        accent="#e0af68",  # gold — highlights
         foreground="#c0caf5",
         background="#16161e",
         surface="#1a1b26",
