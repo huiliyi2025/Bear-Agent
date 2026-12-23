@@ -18,10 +18,14 @@
 └ ctrl+q Quit  ctrl+c Cancel  f1 Help  f2 Tasks  f3 Metrics ────────────────────────┘
 ```
 
-- 顶部状态栏：Session、Run 状态、Provider/Model、权限模式、Context Token。
+- 顶部状态栏：品牌标识、Session、Run 状态徽章、Provider/Model、权限模式、Context Token。
 - 主区：Transcript；流式文本在 live 区显示，结束后归入 Transcript。
-- 侧栏：Plan/Task/Todo、Context/Checkpoint、MCP/Plugin/Hook 状态。
+- 侧栏：Plan/Task/Todo、Context/Checkpoint、MCP/Plugin/Hook 状态，以卡片分区呈现。
 - 底部：输入框与快捷键提示。
+
+## 视觉主题
+
+TUI 内置「熊」主题（`bear-dark`）：深色分层表面配琥珀色品牌主色，语义色保持含义——绿色表示空闲/成功、黄色表示运行/警告、红色表示错误、蓝色表示模型输出。主题通过 `Theme` 定义并注册，状态栏、侧栏卡片、审批弹窗均使用该配色。
 
 ## 快捷键
 

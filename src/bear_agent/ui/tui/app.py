@@ -25,6 +25,7 @@ from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.message import Message
+from textual.theme import Theme
 from textual.widgets import Footer, Input, RichLog, Static
 
 from bear_agent.config.models import Settings
@@ -82,17 +83,55 @@ class BearTUI(App[None]):
     TITLE = "Bear-Agent"
     SUB_TITLE = "interactive agent harness"
 
+    # A warm "honey" palette — deep charcoal surfaces with an amber accent,
+    # inspired by the Bear branding. Semantic colours keep their meaning:
+    # green = idle/success, yellow = running/warning, red = error, cyan = model.
+    BEAR_THEME = Theme(
+        name="bear-dark",
+        primary="#f0a24b",     # amber — brand accent
+        secondary="#7aa2f7",   # blue — secondary accent
+        warning="#e0af68",     # muted gold — warning / running
+        error="#f7768e",       # red — errors
+        success="#9ece6a",     # green — success / idle
+        accent="#e0af68",      # gold — highlights
+        foreground="#c0caf5",
+        background="#16161e",
+        surface="#1a1b26",
+        panel="#1f2335",
+        boost="#24283b",
+        dark=True,
+        variables={
+            "border": "#3b4261",
+            "border-focus": "#f0a24b",
+            "muted": "#565f89",
+            "logo": "#f0a24b",
+            "assistant": "#7aa2f7",
+            "user": "#9ece6a",
+            "tool": "#7dcfff",
+        },
+    )
+
     CSS = """
     Screen {
         layout: vertical;
-        background: $surface;
+        background: $background;
+        color: $foreground;
     }
+
+    /* ---- top status bar ---- */
     #status {
         height: 3;
         padding: 0 1;
         background: $panel;
-        color: $text;
+        border-bottom: heavy $border;
+        color: $foreground;
     }
+    #status .brand {
+        color: $logo;
+        text-style: bold;
+    }
+
+    /* ---- main body ---- */
     #body {
         height: 1fr;
         layout: horizontal;
@@ -103,37 +142,79 @@ class BearTUI(App[None]):
     }
     #transcript {
         height: 1fr;
-        border: round $primary;
+        border: round $border;
+        background: $surface;
         padding: 0 1;
+        scrollbar-size: 1 1;
     }
     #live {
         height: auto;
         max-height: 9;
         padding: 0 1;
-        color: $text-muted;
+        margin: 0 0 1 0;
+        border: round $border-focus;
+        background: $surface;
+        color: $assistant;
     }
+
+    /* ---- sidebar ---- */
     #sidebar {
-        width: 40;
+        width: 42;
         padding: 0 1;
-        border-left: solid $primary;
+        background: $panel;
+        border-left: heavy $border;
         overflow-y: auto;
+        scrollbar-size: 1 1;
     }
     .side-title {
         text-style: bold;
         color: $accent;
         margin-top: 1;
+        padding: 0 1;
     }
-    #plan, #runtime, #extensions {
+    .side-card {
+        margin: 0 0 1 0;
+        padding: 0 1;
+        border: round $border;
+        background: $surface;
         height: auto;
-        color: $text;
     }
+    #plan {
+        color: $foreground;
+    }
+    #runtime {
+        color: $foreground;
+    }
+    #extensions {
+        color: $foreground;
+    }
+
+    /* ---- prompt + footer ---- */
     #prompt {
         dock: bottom;
         height: 3;
         margin: 0 1;
+        border: round $border-focus;
+        background: $surface;
+    }
+    #prompt:focus {
+        border: round $logo;
+    }
+    #prompt > .input--placeholder {
+        color: $muted;
     }
     Footer {
         height: 1;
+        background: $panel;
+        color: $muted;
+    }
+    Footer .footer--key {
+        background: $surface;
+        color: $accent;
+        text-style: bold;
+    }
+    Footer .footer--description {
+        color: $muted;
     }
     """
 
@@ -155,6 +236,8 @@ class BearTUI(App[None]):
         approver: TuiApprover,
     ) -> None:
         super().__init__()
+        self.register_theme(self.BEAR_THEME)
+        self.theme = "bear-dark"
         self.container = container
         self.session = session
         self.settings = settings
@@ -181,12 +264,12 @@ class BearTUI(App[None]):
                 yield RichLog(id="transcript", markup=True, wrap=True)
                 yield Static(id="live")
             with VerticalScroll(id="sidebar"):
-                yield Static("Plan", classes="side-title")
-                yield Static(id="plan")
-                yield Static("Runtime", classes="side-title")
-                yield Static(id="runtime")
-                yield Static("Extensions", classes="side-title")
-                yield Static(id="extensions")
+                yield Static("🗒  Plan", classes="side-title")
+                yield Static(id="plan", classes="side-card")
+                yield Static("⚙  Runtime", classes="side-title")
+                yield Static(id="runtime", classes="side-card")
+                yield Static("🔌  Extensions", classes="side-title")
+                yield Static(id="extensions", classes="side-card")
         yield Input(placeholder="Ask Bear-Agent or type /help", id="prompt")
         yield Footer()
 
@@ -198,8 +281,13 @@ class BearTUI(App[None]):
         prompt.focus()
         self._write(
             Text.assemble(
-                ("Bear-Agent ", "bold cyan"),
-                ("interactive session. Type /help for commands, /exit to quit.", ""),
+                ("◉  Bear-Agent ", "bold #f0a24b"),
+                ("interactive session ready\n", "bold"),
+                ("Type ", "dim"),
+                ("/help", "cyan"),
+                (" for commands, ", "dim"),
+                ("/exit", "cyan"),
+                (" to quit.", "dim"),
             )
         )
         await self._refresh_side()
@@ -278,23 +366,30 @@ class BearTUI(App[None]):
         estimated = self._context_info.get("estimated_tokens")
         budget = self._context_info.get("budget_tokens")
         if isinstance(estimated, int) and isinstance(budget, int) and budget > 0:
-            context = f"  ctx {estimated}/{budget} ({estimated * 100 // budget}%)"
+            pct = estimated * 100 // budget
+            context = f"{estimated}/{budget} ({pct}%)"
+        run_color = {
+            "idle": "green",
+            "thinking": "yellow",
+            "running": "yellow",
+            "plan": "yellow",
+        }.get(self._run_status, "red")
         status = Text.assemble(
-            ("Bear-Agent ", "bold cyan"),
-            ("v", "dim"),
-            (self.app_version(), "dim"),
-            ("  session ", "dim"),
+            ("◉ ", f"bold {run_color}"),
+            ("Bear-Agent ", "bold #f0a24b"),
+            (f"v{self.app_version()}  ", "dim"),
+            ("session ", "dim"),
             (self.session.id[:18], "cyan"),
-            (f"  {self.session.status}", "dim"),
             ("  ", ""),
-            (self._run_status, "yellow" if self._run_status != "idle" else "green"),
+            (f"[{self._run_status}]", run_color),
             (
                 f"  {self.settings.agent.default_provider}/{self.settings.agent.default_model}",
                 "dim",
             ),
-            (f"  permission={self.container.policy.mode}", "dim"),
-            (context, "dim"),
+            (f"  perm={self.container.policy.mode}", "dim"),
         )
+        if context:
+            status.append(f"  ctx {context}", style="dim")
         if self._last_route:
             status.append(f"  route={self._last_route}", style="dim")
         with contextlib.suppress(Exception):
@@ -331,8 +426,9 @@ class BearTUI(App[None]):
         self._set_side("plan", "\n".join(plan_lines))
         estimated = self._context_info.get("estimated_tokens")
         budget = self._context_info.get("budget_tokens")
+        run_color = "green" if self._run_status == "idle" else "yellow"
         runtime_lines = [
-            f"run: {self._run_status}",
+            f"[{run_color}]run:[/] {self._run_status}",
             f"session: {self.session.status}",
             f"checkpoints: {len(checkpoints)}",
             f"context: {estimated if estimated is not None else '?'}"
@@ -342,7 +438,7 @@ class BearTUI(App[None]):
             runtime_lines.append(f"compacted: {self._context_info.get('levels')}")
         if self._last_route:
             runtime_lines.append(f"provider route: {self._last_route}")
-        self._set_side("runtime", "\n".join(runtime_lines))
+        self._set_side("runtime", "\n".join(runtime_lines), markup=True)
         extension_lines: list[str] = []
         manager = self.container.mcp
         if manager is None:
@@ -364,11 +460,12 @@ class BearTUI(App[None]):
         extension_lines.append(f"Hooks: {len(hooks)} registered")
         self._set_side("extensions", "\n".join(extension_lines))
 
-    def _set_side(self, name: str, value: str) -> None:
+    def _set_side(self, name: str, value: str, markup: bool = False) -> None:
         if self._exiting:
             return
         with contextlib.suppress(Exception):
-            self.query_one(f"#{name}", Static).update(Text(value))
+            widget = self.query_one(f"#{name}", Static)
+            widget.update(Text.from_markup(value) if markup else Text(value))
 
     def _schedule_side_refresh(self) -> None:
         if self._exiting:

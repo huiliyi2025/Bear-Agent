@@ -55,26 +55,30 @@ class ApprovalScreen(ModalScreen[ApprovalDecision]):
     DEFAULT_CSS = """
     ApprovalScreen {
         align: center middle;
+        background: $background 60%;
     }
     #approval {
         width: 92%;
         height: auto;
         max-height: 90%;
-        border: round $warning;
+        border: heavy $error;
         background: $surface;
         padding: 1 2;
     }
     #approval-title {
         text-style: bold;
-        color: $warning;
+        color: $error;
+        padding: 0 1;
     }
     #approval-meta {
         color: $text-muted;
         margin-bottom: 1;
+        padding: 0 1;
     }
     #approval-args {
         height: 12;
-        border: round $primary;
+        border: round $border;
+        background: $panel;
         padding: 0 1;
     }
     #approval-buttons {
