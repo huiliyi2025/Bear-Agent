@@ -38,35 +38,62 @@ from bear_agent.runtime.stop_policy import RunStatus
 from bear_agent.sessions.models import SessionRecord
 from bear_agent.ui.tui.approver import ApprovalScreen, TuiApprover, approval_callback
 
-HELP_TEXT = """\
-/help                 show commands
-/session              show current session
-/sessions             list recent sessions
-/new                  create a new session
-/resume <id>          switch to an existing session
-/fork [message_seq]   fork the current session
-/plan <goal>          generate a Plan
-/tasks                show Plan / Todo / Task status
-/run-plan             execute the active Plan
-/task <id>            show one Task
-/cancel-plan          cancel the active Plan
-/compact              force context compaction
-/anchor <text>        pin a fact that compaction must keep
-/anchors              list active anchors
-/checkpoints          list checkpoints
-/run <text>           run a prompt (same as typing it)
-/cancel               cancel the active run or job
-/permission <mode>    plan | supervised | auto | unrestricted
-/tools                list registered tools
-/metrics              live counters / histograms
-/trace                latest trace for this session
-/status               refresh the runtime panels
-/mcp                  MCP server/tool status
-/plugins              Plugin status
-/hooks                Hook status
-/doctor               run static diagnostics
-/exit                 quit and clean up
-"""
+
+def _help_text() -> Text:
+    """Render the command reference grouped and colour-coded."""
+
+    def row(cmd: str, desc: str) -> str:
+        return f"[cyan]{cmd}[/cyan]  [dim]{desc}[/dim]"
+
+    return Text.from_markup(
+        "\n".join(
+            [
+                "[bold #f0a24b]◉  Bear-Agent Commands[/bold #f0a24b]",
+                "",
+                "[bold]Session[/bold]",
+                row("/new", "create a new session"),
+                row("/resume <id>", "switch to an existing session"),
+                row("/sessions", "list recent sessions"),
+                row("/session", "show current session"),
+                row("/fork [seq]", "fork the current session"),
+                "",
+                "[bold]Plan & Tasks[/bold]",
+                row("/plan <goal>", "generate a Plan"),
+                row("/tasks", "show Plan / Todo / Task status"),
+                row("/task <id>", "show one Task"),
+                row("/run-plan", "execute the active Plan"),
+                row("/cancel-plan", "cancel the active Plan"),
+                "",
+                "[bold]Run[/bold]",
+                row("/run <text>", "run a prompt (same as typing it)"),
+                row("/cancel", "cancel the active run or job"),
+                row("/compact", "force context compaction"),
+                row("/anchor <text>", "pin a fact that compaction must keep"),
+                row("/anchors", "list active anchors"),
+                row("/checkpoints", "list checkpoints"),
+                "",
+                "[bold]Control[/bold]",
+                row("/permission <mode>", "plan | supervised | auto | unrestricted"),
+                row("/status", "refresh the runtime panels"),
+                row("/metrics", "live counters / histograms"),
+                row("/trace", "latest trace for this session"),
+                row("/doctor", "run static diagnostics"),
+                "",
+                "[bold]Extensions[/bold]",
+                row("/tools", "list registered tools"),
+                row("/mcp", "MCP server/tool status"),
+                row("/plugins", "Plugin status"),
+                row("/hooks", "Hook status"),
+                "",
+                "[bold]Quit[/bold]",
+                row("/help", "show this help"),
+                row("/exit", "quit and clean up"),
+            ]
+        )
+    )
+
+
+HELP_TEXT = _help_text()
 
 
 class TuiEvent(Message):
@@ -803,7 +830,7 @@ class BearTUI(App[None]):
 
     async def _dispatch_command(self, text: str) -> None:
         if text in {"/help", "/h"}:
-            self._write(Text(HELP_TEXT))
+            self._write(HELP_TEXT)
             return
         if text in {"/exit", "/quit"}:
             self._write(Text("bye", style="dim"))
@@ -898,14 +925,24 @@ class BearTUI(App[None]):
             self._refresh_header()
             return
         if text == "/tools":
-            for name in self.container.registry.names():
+            names = self.container.registry.names()
+            self._write(
+                Text.assemble(
+                    ("◉  ", "bold #f0a24b"),
+                    ("Registered tools", "bold"),
+                    (f"  ({len(names)})", "dim"),
+                )
+            )
+            side_color = {"read": "green", "write": "yellow", "mutate": "yellow"}
+            for name in names:
                 tool = self.container.registry.get(name)
                 if tool is not None:
+                    color = side_color.get(tool.side_effect.value, "dim")
                     self._write(
                         Text.assemble(
-                            (f"{name}  ", "cyan"),
-                            (f"({tool.side_effect.value}) ", "dim"),
-                            (tool.description, ""),
+                            (f"  {name}", "cyan"),
+                            (f"  [{tool.side_effect.value}]", color),
+                            (f"  {tool.description}", "dim"),
                         )
                     )
             return
@@ -932,19 +969,42 @@ class BearTUI(App[None]):
         if text == "/doctor":
             await self._start_job(self._doctor_job(), "diagnostics")
             return
-        self._write(Text(f"unknown command: {text}", style="red"))
+        self._write(
+            Text.assemble(
+                ("unknown command: ", "red"),
+                (text, "bold red"),
+                ("\nType ", "dim"),
+                ("/help", "cyan"),
+                (" to see available commands.", "dim"),
+            )
+        )
 
     # --------------------------------------------------------------- commands helpers
 
     async def _show_sessions(self) -> None:
         records = await self.container.sessions.list_recent(20)
+        self._write(
+            Text.assemble(
+                ("◉  ", "bold #f0a24b"),
+                ("Recent sessions", "bold"),
+                (f"  ({len(records)})", "dim"),
+            )
+        )
+        if not records:
+            self._write(Text("  (none)", style="dim"))
+            return
         for record in records:
-            marker = "*" if record.id == self.session.id else " "
+            is_current = record.id == self.session.id
+            marker = "●" if is_current else "○"
+            marker_style = "green" if is_current else "dim"
+            title = record.title or "(untitled)"
             self._write(
-                Text(
-                    f"{marker} {record.id}  {record.status:8s} "
-                    f"{record.updated_at.strftime('%Y-%m-%d %H:%M')}  "
-                    f"{record.title or '(untitled)'}"
+                Text.assemble(
+                    (f"{marker} ", marker_style),
+                    (record.id[:16], "cyan" if is_current else ""),
+                    (f"  {record.status}", "dim"),
+                    (f"  {record.updated_at.strftime('%Y-%m-%d %H:%M')}", "dim"),
+                    (f"  {title}", "bold" if is_current else ""),
                 )
             )
 
@@ -1300,7 +1360,7 @@ class BearTUI(App[None]):
         self._cancel_active()
 
     def action_show_help(self) -> None:
-        self._write(Text(HELP_TEXT))
+        self._write(HELP_TEXT)
 
     async def action_show_tasks(self) -> None:
         await self._refresh_side()
