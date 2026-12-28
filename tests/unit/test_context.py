@@ -88,3 +88,23 @@ def test_huge_user_message_raises(tmp_path: Path) -> None:
     builder = _builder(tmp_path, context_window=1_200)
     with pytest.raises(ContextOverflowError):
         builder.build([UserMessage.of("q" * 50_000)], [])
+
+
+def test_fold_fits_budget_without_dangling_references(tmp_path: Path) -> None:
+    from bear_agent.context.tokens import estimate_messages_tokens
+    from bear_agent.core.messages import Message
+
+    messages: list[Message] = [UserMessage.of("recheck")]
+    for i in range(4):
+        call = ToolCall(id=f"call{i}", name="read_file", arguments={})
+        messages.extend(
+            [
+                AssistantMessage.with_tool_calls(None, [call]),
+                ToolMessage.of(call.id, "0123456789" * 400),
+            ]
+        )
+    built = _builder(tmp_path, 4300).build(messages, [])
+    assert built.dropped_messages == 0 and not built.truncated
+    assert built.messages[-1] == messages[-1]
+    assert built.history_tokens < estimate_messages_tokens(messages) // 2
+    print("estimated history tokens", estimate_messages_tokens(messages), built.history_tokens)

@@ -32,7 +32,8 @@ class ReadArtifactTool(Tool):
     description = (
         "Read content that context compaction archived from an earlier tool "
         "result. Use the artifact id shown in a '[full output archived: ...]' "
-        "marker. Only artifacts belonging to the current session are readable."
+        "marker. Pass artifact_id='index' to rediscover recent archived tool "
+        "outputs after summaries hide markers. Only artifacts belonging to the current session are readable."
     )
     args_model = ReadArtifactArgs
     side_effect = ToolSideEffect.READ
@@ -44,6 +45,16 @@ class ReadArtifactTool(Tool):
 
     async def run(self, args: BaseModel, ctx: ToolContext) -> ToolResult:
         assert isinstance(args, ReadArtifactArgs)
+        if args.artifact_id == "index":
+            records = await self.artifacts.repository.list_for_session(
+                ctx.session_id, kind="tool_output", limit=50
+            )
+            lines = ["Recent archived outputs (newest first):"]
+            for record in records:
+                seq = record.metadata.get("message_seq")
+                call = str(record.metadata.get("tool_call_id", "?"))[:80]
+                lines.append(f"{record.id} seq={seq} call={call!r} bytes={record.size}")
+            return ToolResult(content="\n".join(lines)[: ctx.max_output_chars])
         record = await self.artifacts.repository.get(args.artifact_id)
         if record is None or record.session_id != ctx.session_id:
             return ToolResult(
