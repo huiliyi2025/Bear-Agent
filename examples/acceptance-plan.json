@@ -1,0 +1,17 @@
+{
+  "goal": "生成并检查一份本地开发配置",
+  "tasks": [
+    {
+      "key": "T1",
+      "title": "写入配置文件",
+      "description": "将服务名 bear 和整数端口 8000 写入 bear-demo.json，字段名为 service 和 port。若文件已有其他用途，请停止并报告。",
+      "acceptance_criteria": "本次写入成功，文件是 UTF-8 JSON，内容符合要求。",
+      "verification": "evidence",
+      "max_attempts": 2,
+      "checks": [
+        {"kind": "file_written", "path": "bear-demo.json"},
+        {"kind": "json_equals", "path": "bear-demo.json", "value": "{\"service\":\"bear\",\"port\":8000}"}
+      ]
+    }
+  ]
+}

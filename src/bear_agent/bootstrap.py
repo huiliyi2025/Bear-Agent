@@ -545,6 +545,7 @@ def build_container(
                 tasks=task_service,
                 sessions=sessions,
                 verifier=task_verifier,
+                path_guard=path_guard,
                 config=settings.tasks,
                 recorder=recorder,
                 audit=audit,

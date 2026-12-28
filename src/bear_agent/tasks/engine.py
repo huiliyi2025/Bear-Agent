@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 
 from bear_agent.audit.service import AuditService
 from bear_agent.config.models import TasksConfig
@@ -23,9 +23,10 @@ from bear_agent.core.clock import Clock, SystemClock
 from bear_agent.core.errors import AuditError, TaskStateError
 from bear_agent.core.events import EventType
 from bear_agent.core.fencing import LeaseFence
-from bear_agent.core.messages import Message
 from bear_agent.observability.recorder import EventRecorder
+from bear_agent.policy.path_guard import PathGuard
 from bear_agent.sessions.service import SessionService
+from bear_agent.tasks.checks import evaluate_checks
 from bear_agent.tasks.models import (
     AttemptStatus,
     PlanRecord,
@@ -102,6 +103,7 @@ class TaskEngine:
         recorder: EventRecorder,
         audit: AuditService | None = None,
         clock: Clock | None = None,
+        path_guard: PathGuard | None = None,
     ) -> None:
         self.tasks = tasks
         self.sessions = sessions
@@ -110,6 +112,7 @@ class TaskEngine:
         self.recorder = recorder
         self.audit = audit
         self.clock = clock or SystemClock()
+        self.path_guard = path_guard
         self.last_stop_reason = ""
         self._tasks_started = 0
 
@@ -247,6 +250,37 @@ class TaskEngine:
             return EvidenceVerifier()
         return self.verifier
 
+    async def _verify_attempt(
+        self, goal: str, task: TaskRecord, attempt: TaskAttemptRecord
+    ) -> VerificationResult:
+        checks = []
+        if specs := task.metadata.get("checks"):
+            if self.path_guard is None:
+                raise TaskStateError("workspace checks require a path guard")
+            checks = await evaluate_checks(specs, self.path_guard, self.sessions.db, attempt)
+            unmet = [f"{item['check']}: {item['reason']}" for item in checks if not item["passed"]]
+            if unmet:
+                unavailable = any(item["reason"].startswith(UNAVAILABLE_PREFIX) for item in checks)
+                return VerificationResult(
+                    completed=False,
+                    reason="verification unavailable: restricted file"
+                    if unavailable
+                    else "acceptance checks failed",
+                    unmet=unmet,
+                    source="checks",
+                    checks=checks,
+                )
+        # Read only this attempt. A previous task's tool output is never supporting evidence.
+        start_seq = attempt.metadata.get("start_message_seq")
+        if isinstance(start_seq, int) and start_seq > 0:
+            messages = await self.sessions.messages.load_after(task.session_id, start_seq - 1)
+        else:
+            messages = await self.sessions.load_messages(task.session_id)
+        result = await self._verifier_for(task).verify(
+            goal=goal, task=task, attempt=attempt, transcript=messages[-TRANSCRIPT_TAIL:]
+        )
+        return replace(result, checks=checks) if checks else result
+
     async def _verify_and_decide(
         self,
         *,
@@ -258,30 +292,14 @@ class TaskEngine:
         session_id = task.session_id
         plan = await self.tasks.get_plan(session_id)
         goal = plan.goal if plan is not None else ""
-        messages = await self.sessions.load_messages(session_id)
-        start_seq = attempt.metadata.get("start_message_seq")
-        if isinstance(start_seq, int):
-            # Verify only this attempt's work. The task prompt and its tool
-            # results start at this transcript position; earlier tasks' output
-            # must not be accepted as evidence for the current task.
-            messages = [
-                message for message in messages if message.seq is None or message.seq >= start_seq
-            ]
-        transcript: Sequence[Message] = messages[-TRANSCRIPT_TAIL:]
-        verifier = self._verifier_for(task)
-
         try:
-            result = await verifier.verify(
-                goal=goal,
-                task=task,
-                attempt=attempt,
-                transcript=transcript,
-            )
+            result = await self._verify_attempt(goal, task, attempt)
         except Exception as exc:
             reason = f"{UNAVAILABLE_PREFIX}: {type(exc).__name__}: {exc}"
             blocked = await self.tasks.block_task(
                 task.id,
                 reason=reason,
+                verification=asdict(VerificationResult(False, reason, source="unavailable")),
                 fence=fence,
                 run_id=run_id,
                 attempt_id=attempt.id,
@@ -304,6 +322,7 @@ class TaskEngine:
             blocked = await self.tasks.block_task(
                 task.id,
                 reason=reason,
+                verification=asdict(result),
                 fence=fence,
                 run_id=run_id,
                 attempt_id=attempt.id,
@@ -355,6 +374,7 @@ class TaskEngine:
             attempt,
             reason=reason,
             error_kind="verification_failed",
+            verification=result,
             fence=fence,
             run_id=run_id,
         )
@@ -380,6 +400,7 @@ class TaskEngine:
         error_kind: str,
         fence: LeaseFence,
         run_id: str | None,
+        verification: VerificationResult | None = None,
     ) -> TaskDecision:
         """Retry only when repeating the task cannot repeat a side effect."""
         effective_run = run_id or attempt.run_id
@@ -391,6 +412,7 @@ class TaskEngine:
             blocked = await self.tasks.block_task(
                 task.id,
                 reason=blocked_reason,
+                verification=asdict(verification) if verification else None,
                 fence=fence,
                 run_id=run_id,
                 attempt_id=attempt.id,
@@ -401,6 +423,7 @@ class TaskEngine:
             attempt.id,
             reason=reason,
             error_kind=error_kind,
+            verification=asdict(verification) if verification else None,
             fence=fence,
             run_id=run_id,
             retry=True,

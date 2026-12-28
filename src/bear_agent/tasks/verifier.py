@@ -28,7 +28,7 @@ from bear_agent.runtime.model_caller import ModelCaller
 from bear_agent.tasks.models import TaskAttemptRecord, TaskRecord
 
 _TEXT_HEAD_CHARS = 800
-_TOOL_HEAD_CHARS = 800
+_TOOL_EXCERPT_CHARS = 800
 _MAX_EVIDENCE_ITEMS = 20
 _EVIDENCE_HEAD_CHARS = 400
 
@@ -60,6 +60,7 @@ class VerificationResult:
     reason: str
     unmet: list[str] = field(default_factory=list)
     source: str = "model"
+    checks: list[dict[str, Any]] = field(default_factory=list)
 
 
 class TaskVerifier(Protocol):
@@ -75,6 +76,14 @@ class TaskVerifier(Protocol):
 
 def _head(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[:limit] + "..."
+
+
+def _tool_excerpt(text: str) -> str:
+    # Test summaries and command exit details frequently appear on the final lines.
+    if len(text) <= _TOOL_EXCERPT_CHARS:
+        return text
+    half = _TOOL_EXCERPT_CHARS // 2
+    return text[:half] + "\n...\n" + text[-half:]
 
 
 def _fail_closed(detail: str) -> VerificationResult:
@@ -227,7 +236,7 @@ class ModelTaskVerifier:
                 lines.append(
                     f"[{label} result id={tool_result.tool_call_id} "
                     f"status={status}] "
-                    f"{_head(tool_result.content.strip(), _TOOL_HEAD_CHARS)}"
+                    f"{_tool_excerpt(tool_result.content.strip())}"
                 )
                 continue
             calls = message.tool_calls()

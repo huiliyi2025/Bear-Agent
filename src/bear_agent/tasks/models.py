@@ -8,12 +8,13 @@ current task rows keep stable identities and execution history.
 
 from __future__ import annotations
 
+import json
 import re
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from bear_agent.core.errors import PlanValidationError
 
@@ -128,6 +129,44 @@ def validate_plan_transition(current: PlanStatus | str, target: PlanStatus | str
         raise PlanValidationError(f"illegal plan transition: {source.value} -> {destination.value}")
 
 
+class AcceptanceCheck(BaseModel):
+    """A bounded data-only assertion. Command checks never spawn a process."""
+
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal[
+        "file_exists",
+        "file_written",
+        "file_contains",
+        "file_equals",
+        "json_valid",
+        "json_equals",
+        "command_success",
+    ]
+    path: str | None = Field(default=None, max_length=512)
+    value: str | None = Field(default=None, max_length=2048)
+    command: str | None = Field(default=None, max_length=1024)
+
+    @model_validator(mode="after")
+    def _arguments(self) -> AcceptanceCheck:
+        if self.kind == "command_success":
+            if not (self.command or "").strip() or self.path is not None or self.value is not None:
+                raise ValueError("command_success requires only command")
+            return self
+        if not (self.path or "").strip() or self.command is not None:
+            raise ValueError("file checks require a path and cannot include a command")
+        needs_value = self.kind in {"file_equals", "file_contains", "json_equals"}
+        if needs_value != (self.value is not None) or (
+            self.kind == "file_contains" and not self.value
+        ):
+            raise ValueError(f"invalid value for {self.kind}")
+        if self.kind == "json_equals":
+            try:
+                json.dumps(json.loads(self.value or ""), allow_nan=False)
+            except (ValueError, RecursionError) as exc:
+                raise ValueError("json_equals requires a valid JSON string") from exc
+        return self
+
+
 class TaskSpec(BaseModel):
     key: str = Field(description="Stable identifier within this plan, e.g. T1.")
     title: str = Field(min_length=1, max_length=200)
@@ -137,6 +176,10 @@ class TaskSpec(BaseModel):
     priority: int = Field(default=0, ge=-100, le=100)
     max_attempts: int | None = Field(default=None, ge=1, le=20)
     verification: VerificationMode = VerificationMode.MODEL
+    checks: list[AcceptanceCheck] = Field(default_factory=list, max_length=12)
+
+    def check_specs(self) -> list[dict[str, Any]]:
+        return [check.model_dump(exclude_none=True) for check in self.checks]
 
     @model_validator(mode="after")
     def _key_and_dependencies(self) -> TaskSpec:

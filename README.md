@@ -34,7 +34,9 @@ Bear-Agent 把模型变成有边界、可观测的执行者：每次工具调用
 - TUI：全屏 Transcript、Plan/Task 侧栏、完整审批 Modal、Run 取消、Session 切换/Fork、Provider/Context/Checkpoint/MCP/Plugin/Hook 状态；
 - CLI 流式输出文本与工具状态，或输出 NDJSON 给脚本。
 
-暂未实现（见 [ROADMAP.md](docs/ROADMAP.md)）：子代理、Web UI/Server、独立 Eval 质量套件。
+新增[程序化验收、失败修复与任务评测](docs/EVAL.md)。计划可用 `checks` 核对实际文件和工具记录，`bear eval` 提供 10 个独立文件任务。
+
+暂未实现（见 [ROADMAP.md](docs/ROADMAP.md)）：子代理、Web UI/Server。
 
 ## 环境要求
 
@@ -101,6 +103,7 @@ bear sessions fork <session-id> --checkpoint <checkpoint-id>
 
 ```bash
 bear tasks plan "实现并验证一个功能，包含测试与文档"   # 生成并校验 Plan
+bear tasks plan --file examples/acceptance-plan.json   # 离线导入带验收规则的计划
 bear tasks show <session-id>                          # Plan / Todo / 状态
 bear tasks run <session-id>                           # 执行 Plan
 bear tasks task <task-id>                             # 任务详情与尝试历史
@@ -108,6 +111,8 @@ bear tasks revise <session-id> --file plan.json --reason "..."
 bear tasks retry <task-id> [--force]
 bear tasks resume <session-id> [--run]
 bear tasks cancel <session-id> [--task <task-id>]
+bear eval                                             # 离线演练，使用预设模型回复
+bear eval --allow-network --case sort -o result.json   # 真实模型单题，可能产生费用
 ```
 
 交互模式下可使用 `/plan <goal>`、`/tasks`、`/run-plan`、`/task <id>`、`/cancel-plan`。

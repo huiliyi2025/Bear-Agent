@@ -29,6 +29,7 @@ bear sessions fork <session-id> [--at SEQ] [--checkpoint ID] [--title TEXT]
 
 ```text
 bear tasks plan <goal> [--session ID] [--run] [--json]
+bear tasks plan --file PLAN.json [--cwd DIR] [--session ID] [--run] [--json]
 bear tasks show <session-id> [--attempts/--no-attempts]
 bear tasks run <session-id> [--cwd DIR] [--yes] [--json]
 bear tasks task <task-id>
@@ -39,6 +40,16 @@ bear tasks resume <session-id> [--cwd DIR] [--run]
 ```
 
 `tasks plan --session`、`tasks run` 和 `tasks resume` 同样接受唯一前缀，并在变更任务或执行工具前校验工作目录。交互式审批显示完整的脱敏参数。需要审批的 Task Run 在无 TTY 时默认拒绝；`--yes` 是显式自动化选择。
+
+## 任务验收与评测
+
+用 `tasks plan --file` 可以离线导入计划。通过 `tasks task <task-id>` 查看各次尝试的验收结果。规则与示例见[验收与评测](EVAL.md)。
+
+```text
+bear eval [--case NAME] [--allow-network] [--config PATH] [--json] [-o REPORT.json]
+```
+
+默认使用脚本回复。指定 `--allow-network` 才调用配置的模型，可能产生费用。退出码 0 表示所有用例通过，1 表示评测未全部通过，2 表示参数或配置错误。
 
 ## 扩展
 

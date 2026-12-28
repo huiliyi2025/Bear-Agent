@@ -59,7 +59,7 @@
 - 无上下文摘要、锚点账本、Checkpoint 文件（P3）。
 - 无 Task/Plan/Todo 引擎；Loop 仍以单次请求为中心（P4）。
 - 无 Hooks/MCP/插件（P5）。
-- ~~无 Trace / Metrics / Benchmark~~——已在 P6 交付；全屏 Trace UI 与 Eval 套件仍属后续阶段。
+- ~~无 Trace / Metrics / Benchmark~~——已在 P6 交付。任务质量评测见 [EVAL.md](EVAL.md)，全屏 Trace UI 仍属后续阶段。
 - ~~TUI 是流式 CLI~~——P7 已交付 Textual 全屏 TUI；经典流式 chat 仍保留。
 - Provider 在流式模式下不返回 usage 时，用量可能为 0。
 
@@ -316,6 +316,11 @@
 - TUI 退出依赖 Runtime/Sandbox 的进程清理语义；逃逸 OS 进程树的子进程仍需系统工具处理。
 - Plugin Python/外部 Hook 不是沙箱；MCP 子进程不受 Bear Sandbox/Recovery 管理。
 - 真实第三方 Provider 兼容性与 macOS 实机验证仍需发布后继续观察。
+
+## 任务质量改进
+
+- 已实现计划导入、7 类只读验收检查、逐次验收记录和基于失败原因的有限重试。
+- [独立评测](EVAL.md)提供 10 个文件任务，区分脚本演练与真实模型。实际模型成绩需由配置该模型的环境测得。
 
 ## P8——可选
 

@@ -79,6 +79,14 @@ def make_attempt(**overrides: Any) -> TaskAttemptRecord:
     return TaskAttemptRecord.model_validate(fields)
 
 
+def test_long_tool_output_keeps_final_test_summary() -> None:
+    verifier = ModelTaskVerifier(ModelCaller(ScriptedProvider([])), "test")
+    message = ToolMessage.of("call-1", "starting tests\n" + "detail\n" * 1000 + "3 failed")
+    rendered = verifier._render_transcript([message])
+    assert "starting tests" in rendered and "3 failed" in rendered
+    assert len(rendered) < 900
+
+
 def transcript() -> list[Message]:
     return [
         UserMessage.of("Implement the feature."),

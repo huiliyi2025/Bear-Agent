@@ -59,7 +59,8 @@ Return exactly one JSON object and no other text:
       "dependencies": ["<keys of tasks that must finish first>"],
       "priority": 0,
       "max_attempts": 3,
-      "verification": "model"
+      "verification": "model",
+      "checks": []
     }
   ]
 }
@@ -73,6 +74,13 @@ Rules:
   self-reference and never create a cycle.
 - "verification" is "model" (judge the run transcript) or "evidence" (require a
   completion summary plus concrete evidence).
+- For concrete artifacts include machine checks in "checks" (up to 12, all must pass).
+  For example [{"kind":"file_written","path":"result.json"},{"kind":"json_valid","path":"result.json"}].
+  file_exists, file_written and json_valid take a workspace-relative path.
+  file_contains, file_equals and json_equals also take a string value (JSON text for json_equals).
+  For requested tests use {"kind":"command_success","command":"<exact command>"}.
+  This only checks the current attempt's execution log. Never invent commands or secrets.
+  For purely qualitative tasks use model verification with no checks.
 - Keep each task small enough to finish in one focused run. Order tasks so
   dependencies are satisfied first.
 - Do not wrap the JSON in markdown fences and do not add commentary.

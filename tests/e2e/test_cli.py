@@ -282,6 +282,44 @@ def test_resume_short_id_and_reject_wrong_workspace(
     assert all(e.get("type") != "session.created" for e in events)
 
 
+def test_import_plan_without_model_and_execute_checks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner = CliRunner()
+    config = _config(tmp_path)
+    example = Path(__file__).parents[2] / "examples" / "acceptance-plan.json"
+    args = ["--cwd", str(tmp_path), "--config", str(config), "--json"]
+    with monkeypatch.context() as patch:
+        patch.setattr(main, "build_container", lambda *a, **kw: pytest.fail("unexpected provider"))
+        imported = runner.invoke(main.app, ["tasks", "plan", "--file", str(example), *args])
+    assert imported.exit_code == 0, imported.output
+    session = json.loads(imported.stdout)["session_id"]
+    _patch_scripts(
+        monkeypatch,
+        [
+            tool_script(
+                "write",
+                "write_file",
+                {"path": "bear-demo.json", "content": '{"port":8000,"service":"bear"}'},
+            ),
+            tool_script(
+                "finish", "task_complete", {"summary": "wrote file", "evidence": ["bear-demo.json"]}
+            ),
+            text_script("done"),
+        ],
+    )
+    result = runner.invoke(main.app, ["tasks", "run", session, *args])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout.splitlines()[-1])["status"] == "completed"
+    shown = runner.invoke(main.app, ["tasks", "show", session, "--config", str(config)])
+    assert shown.exit_code == 0, shown.output
+    match = re.search(r"bear tasks task (\w+)", shown.stdout)
+    assert match, shown.stdout
+    detail = runner.invoke(main.app, ["tasks", "task", match[1], "--config", str(config)])
+    assert detail.exit_code == 0, detail.output
+    assert "PASS #1 file_written" in detail.stdout and "PASS #2 json_equals" in detail.stdout
+
+
 def test_tasks_plan_generation_and_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     runner = CliRunner()
     config = _config(tmp_path)

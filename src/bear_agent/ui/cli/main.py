@@ -72,7 +72,7 @@ from bear_agent.sessions.service import SessionService
 from bear_agent.storage.database import Database
 from bear_agent.storage.migrations import SCHEMA_VERSION
 from bear_agent.storage.security_repositories import SecretNameRepository
-from bear_agent.tasks.models import PlanDraft, TaskStatus
+from bear_agent.tasks.models import PlanDraft, TaskStatus, validate_plan_draft
 from bear_agent.tasks.service import TaskService
 from bear_agent.tools.registry import ToolRegistry
 from bear_agent.ui.cli.approvals import CliApprover
@@ -1216,14 +1216,18 @@ async def _print_plan(tasks: TaskService, session_id: str, *, attempts: bool = F
     console.print(table)
     if attempts:
         for item in todo:
+            console.print(
+                f"{item.key}  bear tasks task {item.task_id}", markup=False, highlight=False
+            )
             if item.status in {TaskStatus.IN_PROGRESS, TaskStatus.FAILED, TaskStatus.BLOCKED}:
                 history = await tasks.attempts(item.task_id)
                 for attempt in history[-3:]:
                     console.print(
-                        f"  [dim]{item.key} attempt {attempt.attempt_no}: "
+                        f"  {item.key} attempt {attempt.attempt_no}: "
                         f"{attempt.status.value}"
-                        + (f" — {attempt.error_message}" if attempt.error_message else "")
-                        + "[/dim]"
+                        + (f" — {attempt.error_message}" if attempt.error_message else ""),
+                        style="dim",
+                        markup=False,
                     )
 
 
@@ -1321,7 +1325,10 @@ async def _execute_plan(
 
 @tasks_app.command("plan")
 def tasks_plan(
-    goal: str = typer.Argument(..., help="Complex goal to decompose."),
+    goal: str | None = typer.Argument(None, help="Complex goal to decompose."),
+    plan_file: Path | None = typer.Option(
+        None, "--file", help="Import a JSON PlanDraft without a planning call."
+    ),
     config: Path | None = typer.Option(None, "--config"),
     cwd: Path | None = typer.Option(None, "--cwd", "-C"),
     session: str | None = typer.Option(None, "--session", "-s", help="Existing session id."),
@@ -1329,7 +1336,9 @@ def tasks_plan(
     yes: bool = typer.Option(False, "--yes", "-y", help="Auto-approve ASK tools while running."),
     json_output: bool = typer.Option(False, "--json", help="Emit NDJSON events while running."),
 ) -> None:
-    """用模型生成结构化 Plan, 经程序校验后持久化."""
+    """生成或导入结构化 Plan 并校验依赖与验收条件。"""
+    if (goal is None) == (plan_file is None):
+        _fail("supply either a goal or --file PLAN.json", code=2)
     settings = _load(
         config=config,
         base_url=None,
@@ -1341,15 +1350,29 @@ def tasks_plan(
     )
     workspace = _resolve_cwd(cwd)
 
+    imported: PlanDraft | None = None
+    if plan_file is not None:
+        try:
+            imported = PlanDraft.model_validate_json(plan_file.read_bytes())
+            validate_plan_draft(imported, max_tasks=settings.tasks.max_tasks)
+        except (OSError, ValueError, BearError) as exc:
+            _fail(f"invalid plan file: {exc}", code=2)
+    plan_goal = imported.goal if imported else goal or ""
+
     async def _plan() -> None:
         if not settings.tasks.enabled:
             _fail("task engine is disabled in configuration ([tasks].enabled=false)", code=2)
+        if imported is None or run:
+            try:
+                settings.validate_ready()
+            except ValueError as exc:
+                _fail(str(exc), code=2)
         try:
-            settings.validate_ready()
-        except ValueError as exc:
-            _fail(str(exc), code=2)
-        try:
-            container = build_container(settings, cwd=workspace)
+            container = (
+                build_maintenance(settings, cwd=workspace)
+                if imported
+                else build_container(settings, cwd=workspace)
+            )
         except Exception as exc:
             _fail(f"failed to initialize Bear-Agent: {exc}", code=1)
             return
@@ -1361,7 +1384,7 @@ def tasks_plan(
                     cwd=workspace,
                     model=settings.agent.default_model,
                     provider=settings.agent.default_provider,
-                    title=" ".join(goal.split())[:80] or "Task plan",
+                    title=" ".join(plan_goal.split())[:80] or "Task plan",
                     publish=container.bus.publish,
                 )
             if await container.tasks.get_plan(record.id) is not None:
@@ -1371,13 +1394,19 @@ def tasks_plan(
             fence = LeaseFence(owner, epoch)
             token = set_fence(fence)
             try:
-                draft = await container.planner.generate(goal, context=f"Workspace: {workspace}")
+                if imported is not None:
+                    draft = imported
+                else:
+                    assert isinstance(container, Container)
+                    draft = await container.planner.generate(
+                        plan_goal, context=f"Workspace: {workspace}"
+                    )
                 plan = await container.tasks.create_plan(
-                    record.id, draft, source="model", fence=fence
+                    record.id, draft, source="user" if imported else "model", fence=fence
                 )
                 if record.title is None:
                     await container.sessions.set_title(
-                        record.id, " ".join(goal.split())[:80] or "Task plan", fence=fence
+                        record.id, " ".join(plan_goal.split())[:80] or "Task plan", fence=fence
                     )
             finally:
                 reset_fence(token)
@@ -1399,23 +1428,19 @@ def tasks_plan(
                 )
             else:
                 console.print(
-                    f"plan [cyan]{plan.id}[/cyan] created with {len(draft.tasks)} task(s)"
+                    f"plan [cyan]{plan.id}[/cyan] created with {len(draft.tasks)} task(s)\n"
+                    f"session {record.id}"
                 )
                 await _print_plan(container.tasks, record.id)
-            if run:
-                await container.close()
-                raise typer.Exit(
-                    code=await _execute_plan(
-                        settings,
-                        workspace,
-                        record.id,
-                        json_output=json_output,
-                        yes=yes,
-                    )
-                )
         finally:
             with contextlib.suppress(Exception):
                 await container.close()
+        if run:
+            raise typer.Exit(
+                code=await _execute_plan(
+                    settings, workspace, record.id, json_output=json_output, yes=yes
+                )
+            )
 
     try:
         asyncio.run(_plan())
@@ -1528,6 +1553,12 @@ def tasks_task(
                     title="Task",
                 )
             )
+            if task.metadata.get("checks"):
+                console.print("Required checks", style="bold")
+                for check in task.metadata["checks"]:
+                    console.print(
+                        json.dumps(check, ensure_ascii=False), markup=False, highlight=False
+                    )
             history = await maintenance.tasks.attempts(task_id)
             if history:
                 table = Table(title="Attempts")
@@ -1542,9 +1573,16 @@ def tasks_task(
                         attempt.status.value,
                         attempt.started_at.strftime("%m-%d %H:%M"),
                         attempt.finished_at.strftime("%m-%d %H:%M") if attempt.finished_at else "-",
-                        attempt.completion_summary or attempt.error_message or "",
+                        attempt.error_message or attempt.completion_summary or "",
                     )
                 console.print(table)
+                for attempt in history:
+                    for item in attempt.verification.get("checks", []):
+                        status = "PASS" if item["passed"] else "FAIL"
+                        console.print(
+                            f"Attempt {attempt.attempt_no} {status} {item['check']} {item['reason']}",
+                            markup=False,
+                        )
         finally:
             await maintenance.close()
 
@@ -3235,6 +3273,58 @@ def bench_export(
 
 
 # ----------------------------------------------------------------------- admin
+
+
+@app.command("eval")
+def evaluate_tasks(
+    config: Path | None = typer.Option(None, "--config"),
+    case_name: str | None = typer.Option(None, "--case", help="Run one named case."),
+    allow_network: bool = typer.Option(
+        False, "--allow-network", help="Use the configured model. May incur API charges."
+    ),
+    json_output: bool = typer.Option(False, "--json"),
+    output: Path | None = typer.Option(None, "--output", "-o"),
+) -> None:
+    """运行隔离的文件任务评测。默认离线演练。--allow-network 使用真实模型。"""
+    from bear_agent.benchmarks.quality import evaluate
+
+    try:
+        settings = load_settings(config) if allow_network else None
+        report = asyncio.run(evaluate(settings, case_name))
+        if output:
+            write_json(output, report)
+    except (BearError, ValueError, OSError) as exc:
+        _fail(f"evaluation failed: {exc}", code=2)
+    if json_output:
+        print(json.dumps(report, ensure_ascii=False))
+    else:
+        console.print(
+            "Real model evaluation" if allow_network else "Scripted rehearsal (not a model score)"
+        )
+        table = Table("Case", "Result", "Attempts", "Tools", "Seconds", "Tokens")
+        for row in report["cases"]:
+            table.add_row(
+                row["case"],
+                "PASS" if row["passed"] else "FAIL",
+                str(row["attempts"]),
+                str(row["tool_calls"]),
+                str(row["seconds"]),
+                str(row["tokens"] or "-"),
+            )
+        console.print(table)
+        for row in report["cases"]:
+            if row["failures"]:
+                console.print(row["case"], ", ".join(row["failures"]), markup=False)
+        repair = report["repair_rate"]
+        console.print(
+            f"Passed {report['passed']}/{report['total']} ({report['success_rate']:.0%})  "
+            f"First pass {report['first_pass_rate']:.0%}  "
+            f"Repair {format(repair, '.0%') if repair is not None else 'N/A'}  "
+            f"Mean {report['mean_seconds']}s / {report['mean_tool_calls']} tools  "
+            f"Tokens {report['total_tokens'] or 'N/A'}"
+        )
+    if report["passed"] != report["total"]:
+        raise typer.Exit(code=1)
 
 
 @app.command()
