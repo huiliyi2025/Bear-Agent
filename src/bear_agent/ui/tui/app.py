@@ -29,7 +29,7 @@ from textual.theme import Theme
 from textual.widgets import Footer, Input, RichLog, Static
 
 from bear_agent.config.models import Settings
-from bear_agent.core.errors import BearError
+from bear_agent.core.errors import BearError, SessionSelectionError
 from bear_agent.core.events import Event, EventType
 from bear_agent.core.fencing import LeaseFence, reset_fence, set_fence
 from bear_agent.diagnostics import DiagnosticsService
@@ -52,7 +52,7 @@ def _help_text() -> Text:
                 "",
                 "[bold]Session[/bold]",
                 row("/new", "create a new session"),
-                row("/resume <id>", "switch to an existing session"),
+                row("/resume <id>", "resume by full id or unique prefix in this workspace"),
                 row("/sessions", "list recent sessions"),
                 row("/session", "show current session"),
                 row("/fork [seq]", "fork the current session"),
@@ -301,6 +301,7 @@ class BearTUI(App[None]):
         yield Footer()
 
     async def on_mount(self) -> None:
+        self.session.require_workspace(self.workspace)
         self.approver.attach(self)
         self._unsubscribe = self.container.bus.subscribe(self._on_bus_event)
         self._refresh_header()
@@ -317,6 +318,7 @@ class BearTUI(App[None]):
                 (" to quit.", "dim"),
             )
         )
+        await self._show_history(self.session)
         await self._refresh_side()
 
     async def on_unmount(self) -> None:
@@ -431,12 +433,14 @@ class BearTUI(App[None]):
     async def _refresh_side(self) -> None:
         if self._exiting:
             return
+        session_id = self.session.id
         try:
-            plan = await self.container.tasks.get_plan(self.session.id)
-            tasks = await self.container.tasks.list_tasks(self.session.id, active_only=True)
-            checkpoints = await self.container.checkpoints.list(self.session.id, limit=5)
+            plan = await self.container.tasks.get_plan(session_id)
+            tasks = await self.container.tasks.list_tasks(session_id, active_only=True)
+            checkpoints = await self.container.checkpoints.list(session_id, limit=5)
         except Exception as exc:
-            self._set_side("plan", f"(unavailable: {type(exc).__name__})")
+            if session_id == self.session.id:
+                self._set_side("plan", f"(unavailable: {type(exc).__name__})")
             return
         plan_lines: list[str] = []
         if plan is None:
@@ -450,6 +454,8 @@ class BearTUI(App[None]):
                 plan_lines.append(
                     f"{task.task_key}  {task.status.value}{dep_text}  {task.title[:48]}"
                 )
+        if session_id != self.session.id:
+            return
         self._set_side("plan", "\n".join(plan_lines))
         estimated = self._context_info.get("estimated_tokens")
         budget = self._context_info.get("budget_tokens")
@@ -514,6 +520,8 @@ class BearTUI(App[None]):
     @on(TuiEvent)
     def _handle_event(self, message: TuiEvent) -> None:
         event = message.event
+        if event.session_id.startswith("ses_") and event.session_id != self.session.id:
+            return
         payload = event.payload
         if event.type == EventType.MODEL_TEXT_DELTA:
             self._stream_text += str(payload.get("text") or "")
@@ -998,6 +1006,8 @@ class BearTUI(App[None]):
             marker = "●" if is_current else "○"
             marker_style = "green" if is_current else "dim"
             title = record.title or "(untitled)"
+            if Path(record.cwd) != self.workspace:
+                title += f"  (other workspace: {record.cwd})"
             self._write(
                 Text.assemble(
                     (f"{marker} ", marker_style),
@@ -1008,33 +1018,64 @@ class BearTUI(App[None]):
                 )
             )
 
+    async def _show_history(self, record: SessionRecord, *, switch: bool = False) -> None:
+        # Read before replacing the active session so a failed load leaves the UI intact.
+        history = await self.container.sessions.load_messages(record.id)
+        if switch:
+            self.session = record
+            self._context_info.clear()
+            self._last_route = self._stream_text = self._stream_thinking = ""
+            self._run_status = "idle"
+            self._update_live()
+            self.query_one("#transcript", RichLog).clear()
+            self._refresh_header()
+
+        redact = self.container.redactor.redact
+        for message in history:
+            if message.role == "system":
+                continue
+            text = message.text_content()
+            if text:
+                label = (
+                    ("you\n", "bold cyan")
+                    if message.role == "user"
+                    else ("assistant\n", "bold green")
+                )
+                self._write(Text.assemble(label, redact(text)))
+            for call in message.tool_calls():
+                self._write(Text(f"tool {redact(call.name)}", style="cyan"))
+            result = message.tool_result()
+            if result is not None:
+                status = "error" if result.is_error else "ok"
+                self._write(
+                    Text(f"  result ({status}): {redact(result.content)[:300]}", style="dim")
+                )
+
     async def _resume(self, session_id: str) -> None:
         if self._busy:
             self._write(Text("cannot switch sessions while a run/job is active", style="yellow"))
             return
-        record = await self.container.sessions.get(session_id)
-        if record is None:
-            self._write(Text(f"session not found: {session_id}", style="red"))
+        try:
+            record = await self.container.sessions.resolve_for_workspace(session_id, self.workspace)
+        except SessionSelectionError as exc:
+            self._write(Text(self.container.redactor.redact(str(exc)), style="red"))
             return
-        self.session = record
-        self._context_info.clear()
+        await self._show_history(record, switch=True)
         self._write(Text(f"resumed session {record.id}", style="green"))
-        self._refresh_header()
         await self._refresh_side()
 
     async def _new_session(self) -> None:
         if self._busy:
             self._write(Text("cannot switch sessions while a run/job is active", style="yellow"))
             return
-        self.session = await self.container.sessions.create(
+        record = await self.container.sessions.create(
             cwd=self.workspace,
             model=self.settings.agent.default_model,
             provider=self.settings.agent.default_provider,
             publish=self.container.bus.publish,
         )
-        self._context_info.clear()
+        await self._show_history(record, switch=True)
         self._write(Text(f"new session {self.session.id}", style="green"))
-        self._refresh_header()
         await self._refresh_side()
 
     async def _fork(self, text: str) -> None:
@@ -1065,15 +1106,13 @@ class BearTUI(App[None]):
         except BearError as exc:
             self._write(Text(f"fork failed: {self._safe_error(exc)}", style="red"))
             return
-        self.session = result.session
-        self._context_info.clear()
+        await self._show_history(result.session, switch=True)
         self._write(
             Text(
                 f"forked {result.session.id} at message {result.cut_message_seq}",
                 style="green",
             )
         )
-        self._refresh_header()
         await self._refresh_side()
 
     async def _show_task(self, task_id: str) -> None:

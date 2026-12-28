@@ -129,10 +129,15 @@ class AgentRuntime:
 
     # ---------------------------------------------------------------- one run
 
-    async def run(self, session_id: str, user_input: str) -> RunResult:
+    async def _execution_session(self, session_id: str) -> SessionRecord:
         session = await self.sessions.get(session_id)
         if session is None:
             raise ValueError(f"unknown session: {session_id}")
+        session.require_workspace(self.turn_executor.tool_executor.path_guard.cwd)
+        return session
+
+    async def run(self, session_id: str, user_input: str) -> RunResult:
+        session = await self._execution_session(session_id)
         lock = self._locks.setdefault(session_id, asyncio.Lock())
         if lock.locked():
             raise SessionLeaseError(f"session {session_id} is already running")
@@ -417,9 +422,7 @@ class AgentRuntime:
         """
         if self.task_engine is None:
             raise TaskStateError("task engine is not configured")
-        session = await self.sessions.get(session_id)
-        if session is None:
-            raise ValueError(f"unknown session: {session_id}")
+        session = await self._execution_session(session_id)
         lock = self._locks.setdefault(session_id, asyncio.Lock())
         if lock.locked():
             raise SessionLeaseError(f"session {session_id} is already running")

@@ -265,6 +265,23 @@ def test_tasks_show_task_and_cancel_commands(tmp_path: Path) -> None:
     assert "cancelled" in after.output
 
 
+def test_resume_short_id_and_reject_wrong_workspace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner = CliRunner()
+    config = _config(tmp_path)
+    session_id, _ = _seed_task_plan(tmp_path, config)
+    _patch_provider(monkeypatch, "resumed answer")
+    args = ["run", "continue", "--config", str(config), "--resume", session_id[:16]]
+    wrong = runner.invoke(main.app, [*args, "--cwd", str(tmp_path.parent)])
+    assert wrong.exit_code == 2 and "workspace mismatch" in wrong.output, wrong.output
+    resumed = runner.invoke(main.app, [*args, "--cwd", str(tmp_path), "--json"])
+    assert resumed.exit_code == 0, resumed.output
+    events = [json.loads(line) for line in resumed.output.splitlines() if line.startswith("{")]
+    assert any(e.get("type") == "run.started" and e["session_id"] == session_id for e in events)
+    assert all(e.get("type") != "session.created" for e in events)
+
+
 def test_tasks_plan_generation_and_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     runner = CliRunner()
     config = _config(tmp_path)
@@ -356,10 +373,11 @@ def test_tasks_run_json_and_unknown_session_exit_codes(
             text_script("done"),
         ],
     )
-    result = runner.invoke(
-        main.app,
-        ["tasks", "run", session_id, "--config", str(config), "--json"],
-    )
+    args = ["tasks", "run", session_id, "--config", str(config), "--json"]
+    wrong = runner.invoke(main.app, [*args, "--cwd", str(tmp_path.parent)])
+    assert wrong.exit_code == 2, wrong.output
+    assert "workspace mismatch" in wrong.output
+    result = runner.invoke(main.app, [*args, "--cwd", str(tmp_path)])
     assert result.exit_code == 0, result.output
     payloads = [json.loads(line) for line in result.output.splitlines() if line.strip()]
     assert any(item.get("type") == "plan_result" for item in payloads)

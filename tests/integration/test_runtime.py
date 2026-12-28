@@ -14,6 +14,7 @@ from tests.support import (
 
 from bear_agent.bootstrap import build_container
 from bear_agent.core.cancel import CancelToken
+from bear_agent.core.errors import SessionSelectionError
 from bear_agent.core.events import EventType
 from bear_agent.policy.approver import DenyingApprover
 from bear_agent.providers.base import (
@@ -30,6 +31,22 @@ from bear_agent.runtime.stop_policy import RunStatus
 def _tool_text(message) -> str:
     result = message.tool_result()
     return result.content if result is not None else ""
+
+
+@pytest.mark.asyncio
+async def test_wrong_workspace_rejected_before_run_or_plan(workspace: Path, settings) -> None:
+    container, _ = make_container(settings, workspace, [])
+    try:
+        session = await new_session(container, workspace / "src")
+        with pytest.raises(SessionSelectionError, match="workspace mismatch"):
+            await container.runtime.run(session.id, "hello")
+        with pytest.raises(SessionSelectionError, match="workspace mismatch"):
+            await container.runtime.run_plan(session.id)
+        record = await container.sessions.get(session.id)
+        assert record is not None and record.lease_epoch == 0
+        assert not await container.sessions.load_messages(session.id)
+    finally:
+        await container.close()
 
 
 @pytest.mark.asyncio

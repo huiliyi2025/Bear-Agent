@@ -25,6 +25,10 @@ class SessionLeaseError(BearError):
     pass
 
 
+class SessionSelectionError(BearError):
+    """An interactive session reference is missing, ambiguous or for another workspace."""
+
+
 class PolicyError(BearError):
     pass
 

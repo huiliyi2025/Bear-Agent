@@ -14,6 +14,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from bear_agent.core.clock import Clock
+from bear_agent.core.errors import SessionSelectionError
 from bear_agent.core.ids import new_id
 
 SessionStatus = Literal["active", "idle", "archived"]
@@ -41,6 +42,15 @@ class SessionRecord(BaseModel):
     fork_checkpoint_id: str | None = None
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+    def require_workspace(self, cwd: str | Path) -> None:
+        """Keep tool paths and project-scoped approvals bound to the same workspace."""
+        workspace = Path(cwd).resolve()
+        if Path(self.cwd) != workspace or self.project_id != project_id_for(workspace):
+            raise SessionSelectionError(
+                f"session workspace mismatch: session {self.id} belongs to {self.cwd}, "
+                f"current workspace is {workspace}. Open the original project with --cwd."
+            )
 
     @classmethod
     def new(

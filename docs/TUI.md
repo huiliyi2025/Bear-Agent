@@ -46,7 +46,7 @@ TUI 内置「熊」主题（`bear-dark`）：深色分层表面配琥珀色品�
 | `/session` | 当前 Session 状态 |
 | `/sessions` | 最近 Session 列表 |
 | `/new` | 新建 Session |
-| `/resume <id>` | 切换到已有 Session |
+| `/resume <id>` | 使用完整 ID 或 `/sessions` 中的唯一短 ID 恢复当前工作区的会话 |
 | `/fork [message_seq]` | 从当前位置或指定消息位置 Fork |
 | `/plan <goal>` | 生成并校验 Plan |
 | `/tasks` | 刷新 Plan/Task 面板 |
@@ -66,6 +66,10 @@ TUI 内置「熊」主题（`bear-dark`）：深色分层表面配琥珀色品�
 | `/mcp` / `/plugins` / `/hooks` | 扩展状态 |
 | `/doctor` | 运行静态 Diagnostics |
 | `/exit` | 退出并清理 |
+
+恢复和分叉会话时，主窗口会重新显示该会话的历史对话、工具名称和脱敏后的结果预览。查看历史不会重新执行工具。新建会话会清空当前窗口，原会话仍保存在数据库中。
+
+短 ID 匹配多个会话或工作目录不一致时，当前会话保持不变。可通过 `bear sessions list` 查询完整 ID。其他项目的会话需在对应目录启动，或使用 `bear tui --cwd "<原项目路径>" --resume <id>`。
 
 ## 审批
 

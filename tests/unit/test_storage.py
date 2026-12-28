@@ -4,12 +4,36 @@ from pathlib import Path
 
 import pytest
 
-from bear_agent.core.errors import SessionLeaseError, StorageError
+from bear_agent.core.errors import SessionLeaseError, SessionSelectionError, StorageError
 from bear_agent.core.events import Event, EventType
 from bear_agent.sessions.models import SessionRecord
 from bear_agent.sessions.service import SessionService
 from bear_agent.storage.database import Database
 from bear_agent.storage.repositories import EventRepository
+
+
+@pytest.mark.asyncio
+async def test_resolve_workspace_session_ids(tmp_path: Path) -> None:
+    with Database(tmp_path / "selection.db") as db:
+        service = SessionService(db)
+        prefix = "ses_0123456789ab"
+        first = SessionRecord.new(cwd=tmp_path, model=None, provider=None)
+        first.id = prefix + "a" * 20
+        await service.sessions.create(first)
+        assert await service.get(prefix) is None
+        assert (await service.resolve_for_workspace(prefix, tmp_path)).id == first.id
+        second = first.model_copy(update={"id": prefix + "b" * 20})
+        await service.sessions.create(second)
+        with pytest.raises(SessionSelectionError, match="ambiguous"):
+            await service.resolve_for_workspace(prefix, tmp_path)
+        assert (await service.resolve_for_workspace(first.id, tmp_path)).id == first.id
+        for invalid in ("", "ses_", "ses_%", "ses_missing"):
+            with pytest.raises(SessionSelectionError, match="not found"):
+                await service.resolve_for_workspace(invalid, tmp_path)
+        with pytest.raises(SessionSelectionError, match="workspace mismatch"):
+            await service.resolve_for_workspace(first.id, tmp_path / "another")
+        with pytest.raises(SessionSelectionError, match="workspace mismatch"):
+            first.model_copy(update={"project_id": "unrelated"}).require_workspace(tmp_path)
 
 
 @pytest.mark.asyncio

@@ -18,6 +18,7 @@ from tests.support import (
 )
 
 from bear_agent.core.cancel import CancelToken
+from bear_agent.core.messages import AssistantMessage, ToolCall, ToolMessage
 from bear_agent.core.modes import PermissionMode
 from bear_agent.core.usage import TokenUsage
 from bear_agent.providers.base import FinishEvent, ModelProvider, TextDelta, UsageEvent
@@ -98,6 +99,65 @@ async def test_tui_streams_and_tool_calls(workspace: Path, tmp_path: Path) -> No
 
 
 @pytest.mark.asyncio
+async def test_tui_history_switch_and_workspace_guard(workspace: Path, tmp_path: Path) -> None:
+    settings = _settings(tmp_path)
+    container, provider = make_container(settings, workspace, [])
+    try:
+        await container.startup()
+        first = await new_session(container, workspace)
+        foreign = await new_session(container, workspace / "src")
+        await container.sessions.append_user_message(
+            first.id, "original question token=sk-abcdefghijklmnop"
+        )
+        await container.sessions.append_assistant_message(
+            first.id, AssistantMessage.with_tool_calls(None, [ToolCall(id="c1", name="read_file")])
+        )
+        await container.sessions.append_tool_message(
+            first.id, ToolMessage.of("c1", "sample result")
+        )
+        await container.sessions.append_assistant_message(
+            first.id, AssistantMessage.of("saved answer")
+        )
+        app = BearTUI(
+            container=container,
+            session=first,
+            settings=settings,
+            workspace=workspace,
+            approver=TuiApprover(),
+        )
+        async with app.run_test(size=(120, 45)) as pilot:
+            await pilot.pause()
+
+            def transcript() -> str:
+                return "\n".join(line.text for line in app.query_one("#transcript").lines)
+
+            assert "original question" in transcript() and "saved answer" in transcript()
+            assert "sk-abcdefghijklmnop" not in transcript()
+            await app._dispatch_command("/new")
+            assert "saved answer" not in transcript()
+            second = app.session
+            await app._dispatch_command("/sessions")
+            assert first.id[:16] in transcript()
+            await app._dispatch_command("/resume " + foreign.id)
+            assert app.session.id == second.id
+            assert "workspace mismatch" in transcript()
+            await app._dispatch_command("/resume " + first.id[:16])
+            assert app.session.id == first.id
+            assert "read_file" in transcript() and "sample result" in transcript()
+            assert "workspace mismatch" not in transcript()
+            assert transcript().count("saved answer") == 1
+            await app._dispatch_command("/resume " + first.id)
+            assert transcript().count("saved answer") == 1
+            await app._dispatch_command("/fork 1")
+            assert app.session.id != first.id
+            assert "original question" in transcript() and "saved answer" not in transcript()
+            assert not provider.requests
+            assert len(await container.sessions.load_messages(first.id)) == 4
+    finally:
+        await container.close()
+
+
+@pytest.mark.asyncio
 async def test_tui_approval_shows_arguments_and_denies(workspace: Path, tmp_path: Path) -> None:
     settings = _settings(tmp_path, PermissionMode.SUPERVISED)
     approver = TuiApprover()
@@ -165,7 +225,10 @@ async def test_tui_escape_redacts_approval_arguments(workspace: Path, tmp_path: 
             app.submit_approval(
                 ApprovalRequest(
                     tool_name="bash",
-                    arguments={"command": "echo token=sk-abcdefghijklmnop"},
+                    arguments={
+                        "command": "echo token=sk-abcdefghijklmnop " + "abc " * 1500,
+                        "tail": "END_MARKER",
+                    },
                     reason="test",
                     session_id=session.id,
                 ),
@@ -174,8 +237,10 @@ async def test_tui_escape_redacts_approval_arguments(workspace: Path, tmp_path: 
             await _wait_for(pilot, lambda: len(app.screen_stack) > 1)
             await pilot.pause(0.1)
             screen = app.screen
-            args = "\n".join(str(line) for line in screen.query_one("#approval-args").lines)
+            args = "\n".join(line.text for line in screen.query_one("#approval-args").lines)
             assert "sk-abcdefghijklmnop" not in args
+            assert "[REDACTED]" in args
+            assert "END_MARKER" in args and "[truncated]" not in args
             await pilot.press("d")
             await _wait_for(pilot, lambda: future.done())
             assert future.result().approved is False

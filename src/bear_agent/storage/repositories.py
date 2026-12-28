@@ -145,6 +145,16 @@ class SessionRepository:
         row = conn.execute("SELECT * FROM sessions WHERE id = ?", (session_id,)).fetchone()
         return _row_to_session(row) if row else None
 
+    async def match_prefix(self, prefix: str) -> list[SessionRecord]:
+        # Literal comparison: the underscore in "ses_" is not a SQL wildcard.
+        rows = await self.db.run(
+            lambda conn: conn.execute(
+                "SELECT * FROM sessions WHERE substr(id, 1, ?) = ? LIMIT 2",
+                (len(prefix), prefix),
+            ).fetchall()
+        )
+        return [_row_to_session(row) for row in rows]
+
     async def latest_for_cwd(self, cwd: str | Path) -> SessionRecord | None:
         return await self.db.run(lambda conn: self._latest_for_cwd(conn, cwd))
 

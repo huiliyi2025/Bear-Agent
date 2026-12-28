@@ -23,6 +23,8 @@ bear sessions fork <session-id> [--at SEQ] [--checkpoint ID] [--title TEXT]
 
 `run` 支持 `--resume`、`--json`、`--yes`、`--permission`、`--max-turns`；`--json` 输出纯 NDJSON，不混入人类提示。
 
+`bear tui`、`bear chat` 和 `bear run` 的 `--resume` 接受完整会话 ID 或以 `ses_` 开头的唯一前缀。若前缀重复，可用 `bear sessions list` 查看完整 ID。恢复时会核对原工作目录和项目标识。从其他目录启动时，请用 `bear tui --cwd "<原项目路径>" --resume <id>` 指定原项目。
+
 ## Task / Plan
 
 ```text
@@ -33,10 +35,10 @@ bear tasks task <task-id>
 bear tasks revise <session-id> --file PLAN.json --reason TEXT
 bear tasks cancel <session-id> [--task TASK_ID]
 bear tasks retry <task-id> [--force]
-bear tasks resume <session-id> [--run]
+bear tasks resume <session-id> [--cwd DIR] [--run]
 ```
 
-需要审批的 Task Run 在无 TTY 时默认拒绝；`--yes` 是显式自动化选择。
+`tasks plan --session`、`tasks run` 和 `tasks resume` 同样接受唯一前缀，并在变更任务或执行工具前校验工作目录。交互式审批显示完整的脱敏参数。需要审批的 Task Run 在无 TTY 时默认拒绝；`--yes` 是显式自动化选择。
 
 ## 扩展
 

@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from bear_agent.core.clock import Clock, SystemClock
-from bear_agent.core.errors import StorageError
+from bear_agent.core.errors import SessionSelectionError, StorageError
 from bear_agent.core.events import Event, EventType
 from bear_agent.core.fencing import LeaseFence, resolve_fence
 from bear_agent.core.messages import (
@@ -87,6 +87,23 @@ class SessionService:
 
     async def get(self, session_id: str) -> SessionRecord | None:
         return await self.sessions.get(session_id)
+
+    async def resolve_for_workspace(self, reference: str, cwd: str | Path) -> SessionRecord:
+        """Resolve user input only. Internal writes and lease operations still require exact IDs."""
+        reference = reference.strip()
+        record = await self.get(reference)
+        if record is None and reference.startswith("ses_") and len(reference) > 4:
+            matches = await self.sessions.match_prefix(reference)
+            if len(matches) > 1:
+                raise SessionSelectionError(
+                    f"ambiguous session id: {reference}. Use a longer prefix or the full id."
+                )
+            if matches:
+                record = matches[0]
+        if record is None:
+            raise SessionSelectionError(f"session not found: {reference}")
+        record.require_workspace(cwd)
+        return record
 
     async def latest(self, cwd: str | Path) -> SessionRecord | None:
         return await self.sessions.latest_for_cwd(cwd)

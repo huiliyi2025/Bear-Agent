@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from io import StringIO
 from pathlib import Path
 
 import pytest
+from rich.console import Console
 
 from bear_agent.core.clock import FakeClock
 from bear_agent.policy.approvals import ApprovalService, approval_fingerprint
@@ -14,6 +16,27 @@ from bear_agent.policy.models import (
 )
 from bear_agent.storage.database import Database
 from bear_agent.storage.security_repositories import ApprovalRepository
+from bear_agent.ui.cli.approvals import CliApprover
+
+
+def test_cli_approval_preserves_long_literal_arguments(monkeypatch: pytest.MonkeyPatch) -> None:
+    output = StringIO()
+    approver = CliApprover(Console(file=output, width=100))
+    monkeypatch.setattr("builtins.input", lambda _: "d")
+    request = ApprovalRequest(
+        tool_name="write_file",
+        arguments={
+            "content": "abc " * 1500 + "token=sk-abcdefghijklmnop",
+            "tail": "[bold]END[/bold]",
+        },
+        reason="test",
+        session_id="ses_test",
+    )
+    assert not approver._ask(request).approved
+    rendered = output.getvalue()
+    assert "[bold]END[/bold]" in rendered and "[truncated]" not in rendered
+    assert "sk-abcdefghijklmnop" not in rendered
+    assert "[REDACTED]" in rendered
 
 
 class FakeApprover:

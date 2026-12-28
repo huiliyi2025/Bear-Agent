@@ -7,6 +7,7 @@ import json
 
 from rich.console import Console
 from rich.panel import Panel
+from rich.text import Text
 
 from bear_agent.policy.models import (
     ApprovalDecision,
@@ -36,8 +37,6 @@ class CliApprover:
             default=str,
         )
         reason = self.redactor.redact(request.reason)
-        if len(arguments) > 3000:
-            arguments = arguments[:3000] + "\n... [truncated]"
         project_hint = (
             "  [p]roject (same exact call in this project)"
             if request.project_id
@@ -45,13 +44,16 @@ class CliApprover:
         )
         self.console.print(
             Panel(
-                f"[bold]{request.tool_name}[/bold]\n"
-                f"[dim]risk={request.risk} · {reason}[/dim]\n\n{arguments}\n\n"
-                "Allow:\n"
-                "  [o]nce\n"
-                "  [s]ession (same exact call in this session)\n"
-                f"{project_hint}\n"
-                "  [d]eny",
+                Text.assemble(
+                    (request.tool_name, "bold"),
+                    (f"\nrisk={request.risk} · {reason}\n\n", "dim"),
+                    arguments,
+                    "\n\nAllow:\n"
+                    "  [o]nce\n"
+                    "  [s]ession (same exact call in this session)\n"
+                    f"{project_hint}\n"
+                    "  [d]eny",
+                ),
                 title="Approval required",
                 border_style="yellow",
             )

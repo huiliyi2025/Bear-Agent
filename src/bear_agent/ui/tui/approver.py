@@ -35,8 +35,6 @@ def _args_text(request: ApprovalRequest) -> Text:
         rendered = json.dumps(request.arguments, ensure_ascii=False, indent=2, default=str)
     except (TypeError, ValueError):
         rendered = str(request.arguments)
-    if len(rendered) > 4_000:
-        rendered = rendered[:4_000] + "\n... [truncated]"
     return Text(rendered)
 
 

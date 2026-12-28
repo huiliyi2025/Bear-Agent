@@ -43,7 +43,7 @@ from bear_agent.config.loader import (
 )
 from bear_agent.config.models import Settings
 from bear_agent.core.cancel import CancelToken
-from bear_agent.core.errors import BearError, CheckpointError, TaskStateError
+from bear_agent.core.errors import BearError, CheckpointError, SessionSelectionError, TaskStateError
 from bear_agent.core.fencing import LeaseFence, reset_fence, set_fence
 from bear_agent.core.jsonio import write_json
 from bear_agent.core.messages import SystemMessage, UserMessage
@@ -222,14 +222,12 @@ async def _open_session(
     resume: str | None,
     continue_latest: bool,
 ) -> SessionRecord:
-    if resume:
-        session = await container.sessions.get(resume)
-        if session is None:
-            raise BearError(f"session not found: {resume}")
-        return session
+    if resume is not None:
+        return await container.sessions.resolve_for_workspace(resume, cwd)
     if continue_latest:
         session = await container.sessions.latest(cwd)
         if session is not None:
+            session.require_workspace(cwd)
             return session
     return await container.sessions.create(
         cwd=cwd,
@@ -1268,8 +1266,10 @@ async def _execute_plan(
                 console.print(f"[red]{message}[/red]")
             return 1
         try:
+            session = await container.sessions.resolve_for_workspace(session_id, workspace)
+            session_id = session.id
             report = await container.runtime.run_plan(session_id)
-        except ValueError as exc:
+        except (ValueError, SessionSelectionError) as exc:
             message = container.redactor.redact(f"invalid session: {exc}")
             if json_output:
                 print(json.dumps({"type": "error", "error": message}), flush=True)
@@ -1355,9 +1355,7 @@ def tasks_plan(
             return
         try:
             if session:
-                record = await container.sessions.get(session)
-                if record is None:
-                    _fail(f"session not found: {session}", code=2)
+                record = await container.sessions.resolve_for_workspace(session, workspace)
             else:
                 record = await container.sessions.create(
                     cwd=workspace,
@@ -1423,6 +1421,8 @@ def tasks_plan(
         asyncio.run(_plan())
     except typer.Exit:
         raise
+    except SessionSelectionError as exc:
+        _fail(str(exc), code=2)
     except BearError as exc:
         _fail(str(exc), code=1)
     except Exception as exc:
@@ -1744,12 +1744,11 @@ def tasks_resume(
     )
     workspace = _resolve_cwd(cwd)
 
-    async def _resume() -> list[str]:
-        maintenance = build_maintenance(settings, cwd=Path.cwd())
+    async def _resume(reference: str) -> tuple[str, list[str]]:
+        maintenance = build_maintenance(settings, cwd=workspace)
         try:
-            record = await maintenance.sessions.get(session_id)
-            if record is None:
-                _fail(f"session not found: {session_id}", code=2)
+            record = await maintenance.sessions.resolve_for_workspace(reference, workspace)
+            session_id = record.id
             owner = f"cli-task-{os.getpid()}"
             epoch = await maintenance.sessions.acquire_lease(session_id, owner, 120.0)
             fence = LeaseFence(owner, epoch)
@@ -1774,14 +1773,16 @@ def tasks_resume(
                 reset_fence(token)
                 with contextlib.suppress(Exception):
                     await maintenance.sessions.release_lease(session_id, owner, epoch)
-            return retried
+            return session_id, retried
         finally:
             await maintenance.close()
 
     try:
-        retried = asyncio.run(_resume())
+        session_id, retried = asyncio.run(_resume(session_id))
     except typer.Exit:
         raise
+    except SessionSelectionError as exc:
+        _fail(str(exc), code=2)
     except BearError as exc:
         _fail(str(exc), code=1)
         raise AssertionError("unreachable") from exc
