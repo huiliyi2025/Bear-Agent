@@ -68,7 +68,8 @@ Rules:
 - Produce between 1 and %(max_tasks)d tasks.
 - Keys are stable identifiers: they start with a letter or digit, then contain
   only letters, digits, underscore, dot or dash, at most 64 characters, and are
-  unique within the plan.
+  unique within the plan. For nested work use dotted keys such as api.auth.test
+  and api.auth.build. Dots group context only; declare dependencies explicitly.
 - Dependencies must reference keys defined in this same plan; never
   self-reference and never create a cycle.
 - "verification" is "model" (judge the run transcript) or "evidence" (require a

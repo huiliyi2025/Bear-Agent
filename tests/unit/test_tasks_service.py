@@ -642,3 +642,38 @@ async def test_render_context_contains_goal_todo_and_current_task(tmp_path: Path
         assert len(snapshot["tasks"]) == 2
     finally:
         harness.close()
+
+
+@pytest.mark.asyncio
+async def test_scoped_plan_handoff(tmp_path: Path) -> None:
+    harness = Harness(tmp_path)
+    try:
+        sid, fence = await harness.new_session()
+        draft = await harness.draft(
+            ("db.schema", [], 10), ("api.auth.test", ["db.schema"], 9), ("ui.home", [], 1)
+        )
+        await harness.tasks.create_plan(sid, draft, fence=fence)
+        first = await harness.tasks.claim_next(sid, fence=fence)
+        assert first is not None
+        task, attempt = first
+        assert task.task_key == "db.schema"
+        await harness.tasks.request_completion(
+            task.id, summary="schema ready", evidence=["tests pass"], fence=fence
+        )
+        await harness.tasks.complete_task(
+            task.id,
+            attempt.id,
+            summary="schema ready",
+            verification={"completed": True, "reason": "verified"},
+            fence=fence,
+        )
+        next_task = await harness.tasks.claim_next(sid, fence=fence)
+        assert next_task is not None
+        prompt = await harness.tasks.render_task_prompt(sid, next_task[0])
+        assert "Active scope: api / auth / test" in prompt
+        assert "db.schema: schema ready" in prompt
+        assert "ui.home" not in prompt and "ui (1)" in prompt
+        assert "ui.home" not in await harness.tasks.render_context(sid)
+        assert len(await harness.tasks.todo(sid)) == 3
+    finally:
+        harness.close()

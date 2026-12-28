@@ -141,7 +141,12 @@ class ContextBuilder:
         used = 0
         truncated = False
         for group in reversed(groups):
-            group_tokens = estimate_messages_tokens(group)
+            folded = fold_repeated_outputs(group)
+            group_tokens = estimate_messages_tokens(folded)
+            if group_tokens <= history_budget:
+                group = folded
+            else:
+                group_tokens = estimate_messages_tokens(group)
             if not selected:
                 if group_tokens > history_budget:
                     group, group_tokens, was_truncated = _shrink_group(group, history_budget)
@@ -173,6 +178,34 @@ class ContextBuilder:
             budget_tokens=budget,
             pinned_tokens=pinned_tokens,
         )
+
+
+def fold_repeated_outputs(group: list[Message]) -> list[Message]:
+    """Render earlier duplicates as pointers. Never rewrite the transcript.
+
+    Keep the newest copy in the same atomic user turn. Do not fold errors,
+    small values, or archived previews. Skip folding if the target could
+    subsequently be truncated by the budget pass (handled by caller).
+    """
+    seen: dict[str, str] = {}
+    view = list(group)
+    for i in reversed(range(len(group))):
+        message = group[i]
+        if message.role != "tool" or len(message.parts) != 1:
+            continue
+        part = message.tool_result()
+        if part is None or part.is_error or len(part.content) < MIN_TOOL_RESULT_CHARS:
+            continue
+        if "[full output archived:" in part.content:
+            continue
+        target = seen.setdefault(part.content, part.tool_call_id)
+        if target == part.tool_call_id or len(target) > 128:
+            continue
+        marker = f"[identical output: see later tool_call_id={target}]"
+        view[i] = message.model_copy(
+            update={"parts": [part.model_copy(update={"content": marker})]}
+        )
+    return view
 
 
 def _group_by_user_turn(messages: list[Message]) -> list[list[Message]]:

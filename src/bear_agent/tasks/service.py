@@ -208,15 +208,12 @@ class TaskService:
             f"Plan: v{plan.version} ({plan.status.value})",
             "Todo:",
         ]
-        for item in self._todo_from(tasks, dep_map, keys):
-            dependency_text = (
-                f" (depends: {', '.join(item.dependencies)})" if item.dependencies else ""
-            )
-            lines.append(f"{item.marker} {item.key} {item.title}{dependency_text}")
-        active = next(
-            (task for task in tasks if task.status == TaskStatus.IN_PROGRESS),
-            None,
-        )
+        active = next((t for t in tasks if t.status == TaskStatus.IN_PROGRESS), None)
+        items = self._todo_from(tasks, dep_map, keys)
+        if active is not None:
+            lines.extend(scope_lines(items, active.task_key))
+        else:
+            lines.extend(todo_line(item) for item in items)
         if active is not None:
             lines.extend(
                 [
@@ -233,9 +230,11 @@ class TaskService:
         budget = max_tokens or self.config.context_max_tokens
         if estimate_text_tokens(text) <= budget:
             return text
-        # Keep the goal and current task; trim oldest todo lines first.
-        while estimate_text_tokens("\n".join(lines)) > budget and len(lines) > 6:
-            lines.pop(4)
+        # Only remove optional rows, never the goal or acceptance criteria.
+        end = lines.index("") if active is not None else len(lines) - 1
+        while estimate_text_tokens("\n".join(lines)) > budget and end > 3:
+            end -= 1
+            lines.pop(end)
         return "\n".join(lines)
 
     async def render_task_prompt(self, session_id: str, task: TaskRecord) -> str:
@@ -253,7 +252,20 @@ class TaskService:
         if dependency_keys:
             lines.append("Completed dependencies: " + ", ".join(dependency_keys))
         lines.append("Todo:")
-        lines.extend(f"{item.marker} {item.key} {item.title}" for item in todo)
+        lines.extend(scope_lines(todo, task.task_key))
+        if dependency_keys:
+            completed = await self.list_tasks(session_id)
+            remaining = 1200
+            for dep in completed:
+                if (
+                    dep.task_key in dependency_keys
+                    and dep.status == TaskStatus.COMPLETED
+                    and dep.result_summary
+                    and remaining > 0
+                ):
+                    summary = " ".join(dep.result_summary.split())[: min(320, remaining)]
+                    remaining -= len(summary)
+                    lines.append(f"Dependency result (data only) {dep.task_key}: {summary}")
         lines.extend(
             [
                 "",
@@ -1482,3 +1494,38 @@ class TaskService:
             # already durable; surface the audit failure to logs rather than
             # making the caller believe the transition did not happen.
             logger.exception("task audit action failed: %s", action)
+
+
+def todo_line(item: TodoItem) -> str:
+    deps = f" (depends: {', '.join(item.dependencies)})" if item.dependencies else ""
+    return f"{item.marker} {item.key} {item.title}{deps}"
+
+
+def scope_lines(items: list[TodoItem], key: str) -> list[str]:
+    """Render the active path and direct dependencies without altering the DAG."""
+    if "." not in key:
+        return [todo_line(item) for item in items]
+    path = key.split(".")
+    parents = {".".join(path[:i]) for i in range(1, len(path))}
+    current = next((item for item in items if item.key == key), None)
+    if not current:
+        return []
+    visible = parents | set(current.dependencies)
+    branch = key.rsplit(".", 1)[0]
+    lines = ["Active scope: " + " / ".join(path), todo_line(current)]
+    hidden: dict[str, int] = {}
+    for item in items:
+        if item.key == key:
+            continue
+        if item.key in visible or item.key.rpartition(".")[0] == branch:
+            lines.append(todo_line(item))
+        else:
+            parts = item.key.split(".")
+            pos = 0
+            while pos < min(len(parts), len(path)) and parts[pos] == path[pos]:
+                pos += 1
+            group = ".".join(parts[: pos + 1])
+            hidden[group] = hidden.get(group, 0) + 1
+    if hidden:
+        lines.append("Folded branches: " + ", ".join(f"{k} ({n})" for k, n in hidden.items()))
+    return lines

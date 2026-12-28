@@ -36,6 +36,9 @@ async def test_read_artifact_is_session_scoped_and_supports_offsets(tmp_path: Pa
         record = await store.put_text(owner.id, "0123456789" * 100, kind="tool_output")
         tool = ReadArtifactTool(store)
 
+        index = ReadArtifactArgs(artifact_id="index")
+        assert record.id in (await tool.run(index, await _ctx(tmp_path, owner.id))).content
+        assert record.id not in (await tool.run(index, await _ctx(tmp_path, other.id))).content
         full = await tool.run(
             ReadArtifactArgs(artifact_id=record.id), await _ctx(tmp_path, owner.id)
         )
